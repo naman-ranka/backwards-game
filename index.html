@@ -69,10 +69,10 @@ const $ = id => document.getElementById(id);
 const MIC = $('ico').innerHTML;
 const STOP = '<rect x="6" y="6" width="12" height="12" rx="2.5"/>';
 const PLAY = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>';
-const MAXS = 12;
+const MAXS = 12, MAXT = 2;
 
 let ctx = null, stream = null, src = null, proc = null, chunks = [], live = false, mode = 'mic', timer = 0;
-let A = null, B = null, step = 0, cur = null, shown = null, liveFlat = null;
+let A = null, B = null, tries = [], step = 0, cur = null, shown = null, liveFlat = null;
 
 const ac = () => {
   if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -214,24 +214,25 @@ $('file').onchange = async e => {
 function got(b) {
   if (!b) { draw(shown); $('hint').textContent = 'Didn’t catch that. Try a little louder?'; return; }
   if (step === 0) { A = b; step = 1; render(); play(reverse(A)); }
-  else if (step === 1) { B = b; step = 2; render(); play(reverse(B)); }
+  else if (step === 1) { B = b; tries.push(b); step = 2; render(); play(reverse(B)); }
 }
 
 /* ---------- screens ---------- */
 const btn = (a, label, cls = '') => `<button class="btn ${cls}" data-a="${a}">${a.startsWith('p') ? PLAY : ''}${label}</button>`;
 const SCREENS = [
   { who: 'Player 1', say: 'Say something secret', rec: 1, acts: '', hint: 'Tap to record, tap again to stop' },
-  { who: 'Player 2', say: 'Copy this backwards sound', rec: 1, acts: () => btn('pA', 'Listen'), hint: 'Listen as often as you like, then record your copy' },
-  { who: 'Player 2', say: 'Flipped back. What did they say?', rec: 0, acts: () => btn('pB', 'Play again', 'ghost') + btn('reveal', 'Reveal', 'hot'), hint: 'Guess out loud, then reveal' },
-  { who: 'The answer', say: 'Here’s what was really said', rec: 0, acts: () => btn('pO', 'Original') + btn('pB', 'Your copy', 'ghost') + btn('new', 'New round', 'hot'), hint: '' }
+  { who: () => `Player 2 · Try ${tries.length + 1} of ${MAXT}`, say: () => tries.length ? 'One more go. Copy it again' : 'Copy this backwards sound', rec: 1, acts: () => btn('pA', 'Listen'), hint: 'Listen as often as you like, then record your copy' },
+  { who: () => `Player 2 · Try ${tries.length} of ${MAXT}`, say: 'Flipped back. What did they say?', rec: 0, acts: () => btn('pB', 'Play again', 'ghost') + (tries.length < MAXT ? btn('retry', 'Try again', 'ghost') : '') + btn('reveal', 'Reveal', 'hot'), hint: () => tries.length < MAXT ? 'Guess out loud, try once more, or reveal' : 'Last try used. Guess, then reveal' },
+  { who: 'The answer', say: 'Here’s what was really said', rec: 0, acts: () => btn('pO', 'Original') + tries.map((_, i) => btn('pT' + i, tries.length > 1 ? `Try ${i + 1}` : 'Your copy', 'ghost')).join('') + btn('new', 'New round', 'hot'), hint: '' }
 ];
 function render() {
   const s = SCREENS[step];
-  $('who').textContent = s.who;
-  $('say').textContent = s.say;
+  const f = v => typeof v === 'function' ? v() : v;
+  $('who').textContent = f(s.who);
+  $('say').textContent = f(s.say);
   $('rec').hidden = !s.rec;
-  $('acts').innerHTML = typeof s.acts === 'function' ? s.acts() : s.acts;
-  $('hint').textContent = mode === 'file' && s.rec ? 'Tap to record with your phone’s recorder' : s.hint;
+  $('acts').innerHTML = f(s.acts);
+  $('hint').textContent = mode === 'file' && s.rec ? 'Tap to record with your phone’s recorder' : f(s.hint);
   document.querySelectorAll('.steps i').forEach((el, i) => el.classList.toggle('on', i <= step));
   $('again').hidden = step === 0;
   if (step === 0) { shown = null; draw(null); }
@@ -243,10 +244,12 @@ $('acts').onclick = e => {
   if (a === 'pA') play(reverse(A));
   if (a === 'pB') play(reverse(B));
   if (a === 'pO') play(A);
+  if (a.startsWith('pT')) play(reverse(tries[+a.slice(2)]));
+  if (a === 'retry') { stopPlay(); step = 1; render(); play(reverse(A)); }
   if (a === 'reveal') { step = 3; render(); play(A); }
   if (a === 'new') reset();
 };
-function reset() { stopPlay(); if (live) { live = false; try { stream.getTracks().forEach(t => t.stop()); } catch (e) {} $('rec').classList.remove('live'); $('ico').innerHTML = MIC; } A = B = null; step = 0; render(); }
+function reset() { stopPlay(); if (live) { live = false; try { stream.getTracks().forEach(t => t.stop()); } catch (e) {} $('rec').classList.remove('live'); $('ico').innerHTML = MIC; } A = B = null; tries = []; step = 0; render(); }
 $('again').onclick = reset;
 
 new ResizeObserver(() => draw(shown)).observe(cv);
