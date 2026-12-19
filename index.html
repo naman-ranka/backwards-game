@@ -69,7 +69,7 @@ const $ = id => document.getElementById(id);
 const MIC = $('ico').innerHTML;
 const STOP = '<rect x="6" y="6" width="12" height="12" rx="2.5"/>';
 const PLAY = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>';
-const MAXS = 12, MAXT = 2;
+const MAXS = 12, MAXT = 4;
 
 let ctx = null, stream = null, src = null, proc = null, chunks = [], live = false, mode = 'mic', timer = 0;
 let A = null, B = null, tries = [], step = 0, cur = null, shown = null, liveFlat = null;
@@ -90,16 +90,36 @@ const reverse = b => {
 const fromData = (data, rate) => {
   let peak = 0;
   for (let i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i]));
-  const th = Math.max(0.015, peak * 0.08), pad = Math.floor(rate * 0.08);
+  if (peak < 0.003) return null;
+  /* trim silence at both ends */
+  const th = Math.max(0.004, peak * 0.07), pad = Math.floor(rate * 0.08);
   let a = 0, z = data.length - 1;
   while (a < z && Math.abs(data[a]) < th) a++;
   while (z > a && Math.abs(data[z]) < th) z--;
   a = Math.max(0, a - pad); z = Math.min(data.length - 1, z + pad);
   const len = z - a + 1;
-  if (len < rate * 0.25 || peak < 0.01) return null;
-  const gain = Math.min(4, 0.9 / peak);
+  if (len < rate * 0.25) return null;
+  const x = data.slice(a, z + 1);
+  /* remove DC offset and low rumble (simple one-pole high-pass ~90 Hz) */
+  const k = Math.exp(-2 * Math.PI * 90 / rate);
+  let px = 0, py = 0;
+  for (let i = 0; i < len; i++) { const y = k * (py + x[i] - px); px = x[i]; py = y; x[i] = y; }
+  /* soft noise gate: quiet the gaps between words so boosting doesn't boost hiss */
+  const W = Math.floor(rate * 0.02), nW = Math.ceil(len / W), rms = new Float32Array(nW);
+  for (let w = 0; w < nW; w++) { let s = 0, c = 0; for (let i = w * W; i < Math.min(len, (w + 1) * W); i++, c++) s += x[i] * x[i]; rms[w] = Math.sqrt(s / c); }
+  const sorted = Array.from(rms).sort((p, q) => p - q), floor = sorted[Math.floor(nW * 0.15)] || 0, loud = sorted[Math.floor(nW * 0.9)] || 0;
+  const gate = Math.min(floor * 3, loud * 0.25), gw = new Float32Array(nW);
+  for (let w = 0; w < nW; w++) gw[w] = rms[w] >= gate ? 1 : 0.2;
+  for (let w = 1; w < nW; w++) gw[w] = Math.max(gw[w], gw[w - 1] * 0.7);
+  for (let w = nW - 2; w >= 0; w--) gw[w] = Math.max(gw[w], gw[w + 1] * 0.7);
+  /* normalise loudness on speech level, not one stray peak */
+  const target = 0.18, g = Math.min(20, target / Math.max(loud, 1e-4));
   const b = ac().createBuffer(1, len, rate), d = b.getChannelData(0);
-  for (let i = 0; i < len; i++) d[i] = data[a + i] * gain;
+  for (let i = 0; i < len; i++) {
+    const p = i / W - 0.5, w0 = Math.max(0, Math.min(nW - 1, Math.floor(p))), w1 = Math.min(nW - 1, w0 + 1), t = Math.max(0, Math.min(1, p - w0));
+    const v = x[i] * g * (gw[w0] * (1 - t) + gw[w1] * t);
+    d[i] = Math.tanh(v * 1.2) / 1.2; /* gentle soft-clip instead of harsh distortion */
+  }
   return b;
 };
 
@@ -144,7 +164,14 @@ function stopPlay() { if (cur) { try { cur.s.stop(); } catch (e) {} cur = null; 
 function play(b) {
   stopPlay();
   const c = ac(), s = c.createBufferSource();
-  s.buffer = b; s.connect(c.destination); s.start();
+  s.buffer = b;
+  /* voice clarity chain: cut mud, lift presence, even out loud/soft */
+  const mud = c.createBiquadFilter(); mud.type = 'peaking'; mud.frequency.value = 300; mud.Q.value = 1; mud.gain.value = -3;
+  const pres = c.createBiquadFilter(); pres.type = 'peaking'; pres.frequency.value = 3000; pres.Q.value = 0.9; pres.gain.value = 6;
+  const comp = c.createDynamicsCompressor(); comp.threshold.value = -28; comp.knee.value = 12; comp.ratio.value = 5; comp.attack.value = 0.004; comp.release.value = 0.18;
+  const out = c.createGain(); out.gain.value = 1.6;
+  s.connect(mud); mud.connect(pres); pres.connect(comp); comp.connect(out); out.connect(c.destination);
+  s.start();
   cur = { s, t: c.currentTime, d: b.duration };
   shown = b.getChannelData(0);
   s.onended = () => { if (cur && cur.s === s) { cur = null; draw(shown); } };
