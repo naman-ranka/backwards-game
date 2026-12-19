@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Backwards</title>
+<meta name="claude:search" content="A two-player party game where one person records a phrase, the page plays it backwards, and a friend copies the backwards sound. The friend's copy is flipped forward again so everyone can guess what the original phrase was. A bright yellow screen with one big red record button and a live waveform. Also known as the reverse speech challenge or backwards talking game.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;800&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffd23f,#16120a);--ink:light-dark(#171307,#fff3c4);--card:light-dark(#fff9e0,#231c0c);--acc:#ff4d2e;--mute:light-dark(#6e5c1c,#b9a66c);--line:light-dark(#171307,#fff3c4)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;min-height:100dvh;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;display:grid;place-items:center;padding:24px 16px;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none;-webkit-user-select:none;user-select:none}
+button:focus-visible{outline:3px solid var(--acc);outline-offset:3px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+main{width:100%;max-width:430px;text-align:center}
+h1{font:800 clamp(36px,10vw,48px)/1.05 Unbounded,sans-serif;margin:0;letter-spacing:-.02em}
+.sub{margin:6px 0 0;color:var(--mute);font-weight:600}
+.steps{display:flex;gap:6px;justify-content:center;margin:18px 0 18px}
+.steps i{height:6px;width:40px;border-radius:3px;background:color-mix(in srgb,var(--ink) 16%,transparent);transition:background .3s}
+.steps i.on{background:var(--ink)}
+.card{background:var(--card);border-radius:32px;padding:26px 20px 24px;box-shadow:0 2px 0 color-mix(in srgb,var(--ink) 10%,transparent)}
+#who{font-size:14px;font-weight:600;color:var(--mute);margin:0}
+#say{font:600 clamp(21px,6vw,26px)/1.2 Unbounded,sans-serif;margin:6px 0 18px;min-height:2.4em;display:grid;place-items:center}
+canvas{width:100%;height:80px;display:block;margin:0 0 22px}
+#rec{width:108px;height:108px;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;margin:0 auto;box-shadow:0 7px 0 #b82a12;transition:transform .08s,box-shadow .08s}
+#rec:active{transform:translateY(4px);box-shadow:0 3px 0 #b82a12}
+#rec.live{animation:pulse 1.1s ease-in-out infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 16px rgba(255,77,46,.22),0 7px 0 #b82a12}}
+#rec svg{width:38px;height:38px}
+#rec[hidden]{display:none}
+#acts{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+#acts:not(:empty){margin-top:20px}
+.btn{min-height:48px;padding:0 22px;border-radius:24px;font-weight:600;background:var(--ink);color:var(--card);display:inline-flex;align-items:center;gap:8px}
+.btn.ghost{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px var(--line)}
+.btn.hot{background:var(--acc);color:#fff}
+.btn svg{width:16px;height:16px}
+#hint{font-size:14px;color:var(--mute);margin:16px 0 0;min-height:21px}
+#again{margin-top:16px;font-size:14px;font-weight:600;color:var(--mute);min-height:44px;padding:0 12px;text-decoration:underline;text-underline-offset:3px}
+#again[hidden]{display:none}
+</style>
+<main>
+  <h1>Backwards</h1>
+  <p class="sub">Say it. Flip it. Copy it. Guess it.</p>
+  <div class="steps" aria-hidden="true"><i class="on"></i><i></i><i></i><i></i></div>
+  <section class="card" aria-live="polite">
+    <p id="who">Player 1</p>
+    <h2 id="say">Say something secret</h2>
+    <canvas id="wave" aria-hidden="true"></canvas>
+    <button id="rec" aria-label="Record">
+      <svg id="ico" viewBox="0 0 24 24" fill="currentColor"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M12 17v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>
+    <div id="acts"></div>
+    <p id="hint">Tap to record, tap again to stop</p>
+  </section>
+  <button id="again" hidden>Start over</button>
+  <input id="file" type="file" accept="audio/*" capture hidden>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const MIC = $('ico').innerHTML;
+const STOP = '<rect x="6" y="6" width="12" height="12" rx="2.5"/>';
+const PLAY = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>';
+const MAXS = 12;
+
+let ctx = null, stream = null, src = null, proc = null, chunks = [], live = false, mode = 'mic', timer = 0;
+let A = null, B = null, step = 0, cur = null, shown = null, liveFlat = null;
+
+const ac = () => {
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === 'suspended') ctx.resume();
+  return ctx;
+};
+
+const reverse = b => {
+  const o = ac().createBuffer(1, b.length, b.sampleRate);
+  const s = b.getChannelData(0), d = o.getChannelData(0), n = s.length;
+  for (let i = 0; i < n; i++) d[i] = s[n - 1 - i];
+  return o;
+};
+
+const fromData = (data, rate) => {
+  let peak = 0;
+  for (let i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i]));
+  const th = Math.max(0.015, peak * 0.08), pad = Math.floor(rate * 0.08);
+  let a = 0, z = data.length - 1;
+  while (a < z && Math.abs(data[a]) < th) a++;
+  while (z > a && Math.abs(data[z]) < th) z--;
+  a = Math.max(0, a - pad); z = Math.min(data.length - 1, z + pad);
+  const len = z - a + 1;
+  if (len < rate * 0.25 || peak < 0.01) return null;
+  const gain = Math.min(4, 0.9 / peak);
+  const b = ac().createBuffer(1, len, rate), d = b.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = data[a + i] * gain;
+  return b;
+};
+
+const toMono = buf => {
+  if (buf.numberOfChannels === 1) return buf.getChannelData(0);
+  const m = new Float32Array(buf.length);
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < m.length; i++) m[i] += d[i] / buf.numberOfChannels;
+  }
+  return m;
+};
+
+/* ---------- waveform ---------- */
+const cv = $('wave'), g = cv.getContext('2d');
+const css = n => getComputedStyle(document.body).getPropertyValue(n).trim();
+function draw(data, prog = -1) {
+  const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const bw = 4, gap = 3, n = Math.floor(w / (bw + gap));
+  const ink = getComputedStyle(document.body).color, acc = '#ff4d2e';
+  for (let i = 0; i < n; i++) {
+    let p = 0;
+    if (data && data.length) {
+      const s = Math.floor(i * data.length / n), e = Math.max(s + 1, Math.floor((i + 1) * data.length / n));
+      for (let j = s; j < e; j += 8) p = Math.max(p, Math.abs(data[j]));
+    }
+    const bh = Math.max(4, Math.min(1, p * 1.1) * (h - 4));
+    g.fillStyle = prog >= 0 && i / n <= prog ? acc : ink;
+    g.globalAlpha = data ? (prog >= 0 && i / n > prog ? .35 : .9) : .15;
+    g.beginPath();
+    g.roundRect ? g.roundRect(i * (bw + gap), (h - bh) / 2, bw, bh, 2) : g.rect(i * (bw + gap), (h - bh) / 2, bw, bh);
+    g.fill();
+  }
+  g.globalAlpha = 1;
+}
+
+/* ---------- playback ---------- */
+function stopPlay() { if (cur) { try { cur.s.stop(); } catch (e) {} cur = null; } }
+function play(b) {
+  stopPlay();
+  const c = ac(), s = c.createBufferSource();
+  s.buffer = b; s.connect(c.destination); s.start();
+  cur = { s, t: c.currentTime, d: b.duration };
+  shown = b.getChannelData(0);
+  s.onended = () => { if (cur && cur.s === s) { cur = null; draw(shown); } };
+  const tick = () => {
+    if (!cur || cur.s !== s) return;
+    draw(shown, (ctx.currentTime - cur.t) / cur.d);
+    requestAnimationFrame(tick);
+  };
+  tick();
+}
+
+/* ---------- recording ---------- */
+async function startMic() {
+  const c = ac();
+  stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  src = c.createMediaStreamSource(stream);
+  proc = c.createScriptProcessor(4096, 1, 1);
+  chunks = [];
+  proc.onaudioprocess = e => {
+    chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    const tot = chunks.length * 4096, cap = c.sampleRate * MAXS;
+    liveFlat = new Float32Array(cap);
+    let o = 0;
+    for (const ch of chunks) { if (o + ch.length > cap) break; liveFlat.set(ch, o); o += ch.length; }
+    draw(liveFlat);
+    if (tot >= cap) stopMic();
+  };
+  src.connect(proc); proc.connect(c.destination);
+  live = true;
+  $('rec').classList.add('live'); $('ico').innerHTML = STOP; $('rec').setAttribute('aria-label', 'Stop');
+  $('hint').textContent = 'Recording… tap to stop';
+}
+function stopMic() {
+  if (!live) return;
+  live = false;
+  proc.onaudioprocess = null;
+  try { src.disconnect(); proc.disconnect(); } catch (e) {}
+  stream.getTracks().forEach(t => t.stop());
+  $('rec').classList.remove('live'); $('ico').innerHTML = MIC; $('rec').setAttribute('aria-label', 'Record');
+  const len = chunks.reduce((a, c) => a + c.length, 0), all = new Float32Array(len);
+  let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  got(fromData(all, ctx.sampleRate));
+}
+
+$('rec').onclick = async () => {
+  stopPlay();
+  if (live) return stopMic();
+  if (mode === 'file') return $('file').click();
+  try { await startMic(); }
+  catch (e) {
+    mode = 'file';
+    $('hint').textContent = 'Live mic is blocked here. Tap again to use your phone’s recorder.';
+  }
+};
+
+$('file').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  $('hint').textContent = 'Loading…';
+  try {
+    const ab = await f.arrayBuffer(), c = ac();
+    const buf = await new Promise((ok, no) => { const p = c.decodeAudioData(ab, ok, no); if (p && p.then) p.then(ok, no); });
+    got(fromData(toMono(buf), buf.sampleRate));
+  } catch (err) { $('hint').textContent = 'Couldn’t read that recording. Try again?'; }
+};
+
+function got(b) {
+  if (!b) { draw(shown); $('hint').textContent = 'Didn’t catch that. Try a little louder?'; return; }
+  if (step === 0) { A = b; step = 1; render(); play(reverse(A)); }
+  else if (step === 1) { B = b; step = 2; render(); play(reverse(B)); }
+}
+
+/* ---------- screens ---------- */
+const btn = (a, label, cls = '') => `<button class="btn ${cls}" data-a="${a}">${a.startsWith('p') ? PLAY : ''}${label}</button>`;
+const SCREENS = [
+  { who: 'Player 1', say: 'Say something secret', rec: 1, acts: '', hint: 'Tap to record, tap again to stop' },
+  { who: 'Player 2', say: 'Copy this backwards sound', rec: 1, acts: () => btn('pA', 'Listen'), hint: 'Listen as often as you like, then record your copy' },
+  { who: 'Player 2', say: 'Flipped back. What did they say?', rec: 0, acts: () => btn('pB', 'Play again', 'ghost') + btn('reveal', 'Reveal', 'hot'), hint: 'Guess out loud, then reveal' },
+  { who: 'The answer', say: 'Here’s what was really said', rec: 0, acts: () => btn('pO', 'Original') + btn('pB', 'Your copy', 'ghost') + btn('new', 'New round', 'hot'), hint: '' }
+];
+function render() {
+  const s = SCREENS[step];
+  $('who').textContent = s.who;
+  $('say').textContent = s.say;
+  $('rec').hidden = !s.rec;
+  $('acts').innerHTML = typeof s.acts === 'function' ? s.acts() : s.acts;
+  $('hint').textContent = mode === 'file' && s.rec ? 'Tap to record with your phone’s recorder' : s.hint;
+  document.querySelectorAll('.steps i').forEach((el, i) => el.classList.toggle('on', i <= step));
+  $('again').hidden = step === 0;
+  if (step === 0) { shown = null; draw(null); }
+}
+
+$('acts').onclick = e => {
+  const a = e.target.closest('[data-a]')?.dataset.a;
+  if (!a) return;
+  if (a === 'pA') play(reverse(A));
+  if (a === 'pB') play(reverse(B));
+  if (a === 'pO') play(A);
+  if (a === 'reveal') { step = 3; render(); play(A); }
+  if (a === 'new') reset();
+};
+function reset() { stopPlay(); if (live) { live = false; try { stream.getTracks().forEach(t => t.stop()); } catch (e) {} $('rec').classList.remove('live'); $('ico').innerHTML = MIC; } A = B = null; step = 0; render(); }
+$('again').onclick = reset;
+
+new ResizeObserver(() => draw(shown)).observe(cv);
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => draw(shown));
+render();
+}
+</script>
+</body>
+</html>
